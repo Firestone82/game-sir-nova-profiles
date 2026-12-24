@@ -1,0 +1,33 @@
+[project]
+name = "game-sir-nova-profiles"
+description = "Profile switcher for the GameSir Super Nova. Unofficial."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dynamic = ["version"]
+dependencies = [
+  "hidapi==0.16.0; sys_platform == 'win32'",
+  "pywebview==6.2.1; sys_platform == 'win32'",
+]
+
+[dependency-groups]
+dev = ["pyinstaller==6.22.3", "ruff==0.16.9"]
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["nova_profiles"]
+
+[tool.setuptools.dynamic]
+version = { attr = "nova_profiles.__version__" }
+
+[tool.setuptools.package-data]
+nova_profiles = ["ui.html", "factory-reference.json"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
