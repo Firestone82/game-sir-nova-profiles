@@ -20,8 +20,8 @@ class Dongle:
     open = staticmethod(core.open_controller)
 
 
-class DemoSystem:
-    """Stand-in without any effect on the computer."""
+class NoSystem:
+    """Stand-in for the build's check and for other systems than Windows."""
     def programs(self):
         return set()
 
@@ -34,19 +34,29 @@ class DemoSystem:
     def set_shortcuts(self, shortcuts):
         return []
 
+    def icon(self, path):
+        return None
 
-def demo_session(folder):
+    def sound(self, good):
+        pass
+
+    def title_bar(self, dark):
+        pass
+
+
+def demo_session(folder, system):
     from nova_profiles.fakepad import FakePad
     core.DATA = Path(folder)
     shooter = {"left_stick.trajectory": "raw", "right_stick.deadzone": 8, "button.L4": "LS",
-               "button.R4": "B", "left_trigger.hair_mode": "fixed", "right_trigger.hair_mode": "fixed",
-               "light.panel": [0, 100, 100]}
-    racing = {"vibration.left": 100, "vibration.right": 100, "left_stick.deadzone": 12,
-              "button.R4": "A", "light.panel": [28, 100, 100]}
+               "button.R4": "B", "left_trigger.hair_mode": "fixed", "right_trigger.hair_mode": "fixed"}
+    racing = {"left_stick.deadzone": 12, "button.R4": "A", "turbo.X": 15}
     desktop = {"right_stick.output": "mouse", "button.A": "kbd:Enter", "button.B": "kbd:Escape",
-               "light.panel": [140, 90, 100]}
-    for name, settings in (("Shooter", shooter), ("Racing", racing), ("Desktop", desktop)):
-        core.write_json(core.profile_path(name), {"format": core.PROFILE_FORMAT, "settings": settings})
+               "button.RB": "kbd:Alt+Tab", "button.LB": "mouse:left"}
+    for name, settings, icon, color in (
+            ("Shooter", shooter, "crosshair", "red"), ("Racing", racing, "car", "amber"),
+            ("Desktop", desktop, "monitor", "teal")):
+        core.write_json(core.profile_path(name), {
+            "format": core.PROFILE_FORMAT, "settings": settings, "icon": icon, "color": color})
     core.write_json(core.DATA / "links.json", {
         "Shooter": {"shortcut": "Ctrl+Shift+F1", "games": [r"C:\Games\Arena\arena.exe"]},
         "Racing": {"shortcut": "Ctrl+Shift+F2", "games": []}})
@@ -55,7 +65,7 @@ def demo_session(folder):
     class Device:
         find = staticmethod(lambda: "demo")
         open = staticmethod(lambda: core.Controller(pad))
-    return Session(Device, DemoSystem())
+    return Session(Device, system)
 
 
 def smoke_test(window):
@@ -64,7 +74,7 @@ def smoke_test(window):
     hid.enumerate()
     for _ in range(60):
         time.sleep(0.5)
-        if window.evaluate_js("document.querySelectorAll('.tile').length") == 4:
+        if window.evaluate_js("document.querySelectorAll('.tile[data-name]').length") == 4:
             return True
     return False
 
@@ -76,14 +86,16 @@ def main():
     parser.add_argument("--serve", action="store_true", help="print the address, open no window")
     parser.add_argument("--smoke-test", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    from nova_profiles import windows
     if args.demo or args.smoke_test:
-        session = demo_session(tempfile.mkdtemp(prefix="nova-demo-"))
+        real = sys.platform == "win32" and not args.smoke_test
+        session = demo_session(tempfile.mkdtemp(prefix="nova-demo-"),
+                               windows.System(TITLE) if real else NoSystem())
     else:
-        from nova_profiles import windows
         if windows.already_running(TITLE):
             return 0
         core.DATA.mkdir(parents=True, exist_ok=True)
-        session = Session(Dongle, windows.System())
+        session = Session(Dongle, windows.System(TITLE))
     logging.basicConfig(filename=core.DATA / "nova.log", level=logging.WARNING,
                         format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8")
     server = Server(session)

@@ -1,5 +1,8 @@
-"""Windows features: running programs, open windows and global keyboard shortcuts."""
+"""Windows features: running programs, their icons and global keyboard shortcuts."""
+import base64
 import ctypes
+import functools
+import logging
 import os
 import queue
 import re
@@ -24,7 +27,8 @@ def parse_shortcut(text):
 
 
 class System:
-    def __init__(self):
+    def __init__(self, title=""):
+        self.title = title   # of the app's own window
         self.user = ctypes.WinDLL("user32", use_last_error=True)
         self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         self.kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -82,6 +86,35 @@ class System:
         callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(visit)
         self.user.EnumWindows(callback, 0)
         return sorted(found.values(), key=lambda w: Path(w["path"]).stem.lower())
+
+    @staticmethod
+    @functools.lru_cache(256)
+    def icon(path):
+        """A program's icon as a base64 PNG, or None."""
+        if not path.lower().endswith(".exe") or not Path(path).is_file():
+            return None
+        try:
+            import clr
+            clr.AddReference("System.Drawing")
+            from System.Drawing import Icon
+            from System.Drawing.Imaging import ImageFormat
+            from System.IO import MemoryStream
+            stream = MemoryStream()
+            Icon.ExtractAssociatedIcon(path).ToBitmap().Save(stream, ImageFormat.Png)
+            return base64.b64encode(bytes(stream.ToArray())).decode()
+        except Exception:
+            logging.exception("no icon for a game")
+            return None
+
+    def title_bar(self, dark):
+        self.user.FindWindowW.restype = wintypes.HWND
+        window, value = self.user.FindWindowW(None, self.title), ctypes.c_int(bool(dark))
+        if window:
+            ctypes.WinDLL("dwmapi").DwmSetWindowAttribute(
+                wintypes.HWND(window), 20, ctypes.byref(value), ctypes.sizeof(value))
+
+    def sound(self, good):
+        self.user.MessageBeep(0x40 if good else 0x10)
 
     # Shortcuts belong to the thread that registers them, so one thread does it all.
     def start_shortcuts(self, callback):

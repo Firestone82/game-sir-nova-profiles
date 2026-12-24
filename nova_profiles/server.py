@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import core
 
 ACTIONS = ("status", "fields", "refresh", "switch", "undo", "profile", "create", "update",
-           "delete", "windows", "browse")
+           "delete", "windows", "icons", "theme", "browse")
 
 
 class Server(ThreadingHTTPServer):
@@ -40,7 +40,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._local() or self.path != "/":
             return self._send(404, {"error": "Not found"})
-        self._send(200, (core.RESOURCES / "ui.html").read_bytes(), "text/html")
+        page = (core.RESOURCES / "ui.html").read_bytes()
+        if theme := self.server.session.saved_theme():   # before the first paint
+            page = page.replace(b"<html", f'<html data-theme="{theme}"'.encode(), 1)
+        self._send(200, page, "text/html")
 
     def do_POST(self):
         token, action = self.headers.get("X-Token", ""), self.path.removeprefix("/api/")

@@ -16,7 +16,7 @@ The app isn't code-signed, so Windows may warn you the first time. Choose **More
 ## Switching
 
 - **Click** a profile.
-- **Shortcut:** give a profile a key combination that also works in games.
+- **Shortcut:** give a profile a key combination that also works in games. A sound confirms the switch.
 - **Game:** link a profile to a game. It switches when the game starts and goes back when it closes.
 
 Shortcuts and games work while the app is open or minimized.
@@ -25,7 +25,10 @@ Shortcuts and games work while the app is open or minimized.
 
 ![Editor](docs/editor.png)
 
-Stick trajectory, deadzones, response curves, hair triggers, button mapping, vibration and lights. Motion and D-pad settings are shown but not changed, and macros aren't supported.
+- **Sticks and triggers:** trajectory, deadzones, response curves and hair triggers.
+- **Buttons:** map each one to another button, a key combination or a mouse action, with turbo or stay-pressed.
+
+Changed settings are highlighted next to their original value. Vibration, lights, motion and D-pad settings are shown but never changed, and macros aren't supported.
 
 ## Safety
 
@@ -39,7 +42,7 @@ Profiles, the last 50 backups and the log are in `%APPDATA%\game-sir-nova-profil
 
 Windows 10 or 11 with the WebView2 runtime (already part of Windows 11 and most Windows 10 computers), and a Super Nova on its 2.4 GHz dongle. Bluetooth, cable and other GameSir models don't work.
 
-"Factory settings" were captured from one Super Nova. Yours may have different light colours.
+"Original settings" are the factory settings captured from one Super Nova.
 
 ## Development
 
@@ -50,13 +53,13 @@ py -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -e . --group dev
-python -m nova_profiles          # or --demo for a simulated controller
+python -m nova_profiles          # add --demo for a simulated controller
 python -m unittest
 ruff check .
 python packaging/build.py        # dist\NovaProfiles.exe
 ```
 
-To release, set `__version__` in `nova_profiles/__init__.py`, then push a matching tag such as `v1.0.1`. GitHub Actions builds the app, starts it once as a check and publishes the release.
+To release, set `__version__` in `nova_profiles/__init__.py`, then push a matching tag such as `v1.2.0`. GitHub Actions builds the app, starts it once as a check and publishes the release.
 
 ## Credits
 
