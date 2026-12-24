@@ -16,10 +16,16 @@ ARENA, ROCKET = r"C:\Games\Arena.exe", r"C:\Games\Rocket.exe"
 
 class FakeSystem:
     def __init__(self):
-        self.taken, self.shortcuts = set(), {}
+        self.taken, self.shortcuts, self.sounds = set(), {}, []
 
     def programs(self):
         return set()
+
+    def sound(self, good):
+        self.sounds.append(good)
+
+    def title_bar(self, dark):
+        pass
 
     def set_shortcuts(self, shortcuts):
         self.shortcuts = {n: s for n, s in shortcuts.items() if s not in self.taken}
@@ -51,7 +57,7 @@ class SessionTest(unittest.TestCase):
         self.session.tick(set())
         for name, value in (("Shooter", "raw"), ("Racing", None)):
             self.session.create({"name": name, "source": FACTORY})
-            edits = {"left_stick.trajectory": value} if value else {"vibration.left": 100}
+            edits = {"left_stick.trajectory": value} if value else {"button.R4": "A"}
             self.update(name, edits=edits)
 
     def update(self, name, **changes):
@@ -76,14 +82,14 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.trajectory(), "circle")
 
     def test_editing_writes_only_the_active_profile(self):
-        self.update("Racing", edits={"vibration.right": 50})
+        self.update("Racing", edits={"button.X": "Y"})
         self.assertEqual(self.pad.sets, [])
         self.session.switch({"name": "Racing"})
         self.assertEqual(self.update("Racing", edits={"button.L4": "A"})["active"], "Racing")
         self.assertEqual(core.decode(self.pad.blocks)["button.L4"], "A")
 
     def test_unsaved_controller_settings(self):
-        self.pad.blocks = core.with_setting(self.pad.blocks, "vibration.right", 5)
+        self.pad.blocks = core.with_setting(self.pad.blocks, "left_stick.curvature", 5)
         self.assertIsNone(self.session.refresh()["active"])
         self.assertEqual(self.session.create({"name": "Mine", "source": None})["active"], "Mine")
 
@@ -107,10 +113,45 @@ class SessionTest(unittest.TestCase):
                 self.update("Racing", **change)
         self.assertEqual(self.system.shortcuts, {"Shooter": "Ctrl+Alt+1"})
 
+    def test_vibration_and_lights_are_never_written(self):
+        path = core.profile_path("Racing")
+        data = core.load_json(path, core.PROFILE_FORMAT)
+        data["settings"].update({"vibration.left": 10, "light.mode": "off",   # from version 1.0
+                                 "raw:light_color/00": "00" * 13})
+        core.write_json(path, data)
+        lights = {k: v for k, v in self.pad.blocks.items() if k.startswith(("light", "vibrate"))}
+        self.assertEqual(self.session.switch({"name": "Racing"})["active"], "Racing")
+        self.assertEqual({k: self.pad.blocks[k] for k in lights}, lights)
+        with self.assertRaises(core.NovaError):
+            self.update("Racing", edits={"light.brightness": 1})
+
+    def test_theme_is_remembered(self):
+        self.assertIsNone(self.session.saved_theme())
+        self.session.theme({"dark": True})
+        self.assertIsNone(self.session.saved_theme())
+        self.session.theme({"dark": True, "save": True})
+        self.assertEqual(self.session.saved_theme(), "dark")
+
+    def test_icon_survives_and_is_validated(self):
+        self.update("Racing", icon="car", color="amber")
+        self.update("Racing", new_name="Cars")
+        profile = self.session.profile({"name": "Cars"})
+        self.assertEqual((profile["icon"], profile["color"]), ("car", "amber"))
+        with self.assertRaises(core.NovaError):
+            self.update("Cars", icon="<svg>")
+
+    def test_shortcut_reports_with_sound_and_notice(self):
+        self.session.shortcut_pressed("Shooter")
+        self.assertEqual(self.session.status()["active"], "Shooter")
+        self.device.present = False
+        self.session.shortcut_pressed("Racing")
+        self.assertEqual(self.system.sounds, [True, False])
+        self.assertTrue(self.session.status()["notice"]["bad"])
+
     def test_game_switches_and_returns(self):
         self.update("Shooter", games=[ARENA])
         self.update("Racing", games=[ROCKET])
-        self.pad.blocks = mine = core.with_setting(self.pad.blocks, "vibration.right", 5)
+        self.pad.blocks = mine = core.with_setting(self.pad.blocks, "left_stick.curvature", 5)
         self.session.refresh()
         steps = (({ARENA}, "Shooter"), ({ARENA, ROCKET}, "Racing"), ({ARENA}, "Shooter"), (set(), None))
         for programs, active in steps:
@@ -148,7 +189,8 @@ class SessionTest(unittest.TestCase):
             value = {"number": lambda: now + 1 if now < field["max"] else now - 1,
                      "choice": lambda: next(o for o in field["options"] if o != now),
                      "curve": lambda: [[21, 17], [54, 40], [80, 90]],
-                     "color": lambda: [9, 8, 7], "button": lambda: "kbd:Q"}[field["type"]]()
+                     "turbo": lambda: 14,
+                     "button": lambda: "kbd:Ctrl+Q"}[field["type"]]()
             with self.subTest(key):
                 self.update("Racing", edits={key: value})
                 self.assertEqual(self.session.profile({"name": "Racing"})["values"][key], value)

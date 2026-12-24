@@ -19,10 +19,9 @@ GET = {"key_mapping": (5, 2), "stick_mapping": (2, 4), "stick_curve": (2, 2),
        "trigger_param": (3, 2), "vibrate_param": (6, 2), "light_param": (7, 2),
        "light_color": (7, 4), "dpad_param": (9, 2), "motion_curve": (4, 2),
        "motion_mapping": (4, 4), "device_info": (0x0A, 1)}
-# dpad and motion are missing on purpose: their write layout is not known.
+# Vibration, lights, D-pad and motion are missing on purpose: the app only shows them.
 SET = {"key_mapping": (5, 1), "stick_mapping": (2, 3), "stick_curve": (2, 1),
-       "trigger_param": (3, 1), "vibrate_param": (6, 1), "light_param": (7, 1),
-       "light_color": (7, 3)}
+       "trigger_param": (3, 1)}
 SAVE = (8, 3)
 
 BLOCKS = ([f"key_mapping/00/{k:02x}" for k in range(0x2E)]
@@ -35,10 +34,25 @@ BUTTONS = {"A": 1, "B": 0, "X": 3, "Y": 2, "LB": 4, "LT": 5, "LS": 6, "RB": 7, "
            "RS": 9, "View": 0x0A, "Menu": 0x0B, "Left": 0x0C, "Right": 0x0D, "Up": 0x0E,
            "Down": 0x0F, "L4": 0x24, "R4": 0x25, "Capture": 0x2D}
 BUTTON_NAMES = {v: k for k, v in BUTTONS.items()}
+MODIFIERS = ("Ctrl", "Shift", "Alt", "Win", "RightCtrl", "RightShift", "RightAlt")   # bit order
 KEYBOARD = {**{chr(65 + i): 4 + i for i in range(26)},
             **{c: 0x1E + i for i, c in enumerate("1234567890")},
-            "Enter": 0x28, "Escape": 0x29, "Backspace": 0x2A, "Tab": 0x2B, "Space": 0x2C,
-            **{f"F{i + 1}": 0x3A + i for i in range(12)}}
+            **{name: 0x28 + i for i, name in enumerate((
+                "Enter", "Escape", "Backspace", "Tab", "Space", "Minus", "Equal", "LeftBracket",
+                "RightBracket", "Backslash"))},
+            **{name: 0x33 + i for i, name in enumerate((
+                "Semicolon", "Quote", "Backquote", "Comma", "Period", "Slash", "CapsLock"))},
+            **{f"F{i + 1}": 0x3A + i for i in range(12)},
+            **{name: 0x49 + i for i, name in enumerate((
+                "Insert", "Home", "PageUp", "Delete", "End", "PageDown", "ArrowRight", "ArrowLeft",
+                "ArrowDown", "ArrowUp", "NumLock", "NumDivide", "NumMultiply", "NumSubtract",
+                "NumAdd", "NumEnter"))},
+            **{f"Num{(i + 1) % 10}": 0x59 + i for i in range(10)}, "NumDecimal": 0x63}
+# The four code bytes of each mouse action: two unused, wheel, buttons.
+MOUSE = {"left": (0, 0, 0, 1), "right": (0, 0, 0, 2), "middle": (0, 0, 0, 4),
+         "forward": (0, 0, 0, 8), "back": (0, 0, 0, 16),
+         "wheel_up": (0, 0, 1, 0), "wheel_down": (0, 0, 255, 0)}
+TURBO_MAX = 30
 KEYBOARD_NAMES = {v: k for k, v in KEYBOARD.items()}
 
 # Byte layout and option names as used by GameSir Connect 1.7.4.
@@ -62,7 +76,7 @@ def _curve(block, at, readonly=False):
 
 
 def _color(label, block, at):
-    return {"label": label, "block": block, "at": [at], "type": "color", "readonly": False}
+    return {"label": label, "block": block, "at": [at], "type": "color", "readonly": True}
 
 
 def _build_fields():
@@ -107,20 +121,21 @@ def _build_fields():
         block = f"key_mapping/00/{code:02x}"
         fields[f"button.{name}"] = {"label": name, "block": block, "at": [10], "type": "button",
                                     "own": code, "readonly": False}
-        fields[f"toggle.{name}"] = _choice(f"{name} toggles on press", block, 7, ON_OFF)
-    fields["vibration.left"] = _number("Left motor", "vibrate_param", 0)
-    fields["vibration.right"] = _number("Right motor", "vibrate_param", 1)
+        fields[f"toggle.{name}"] = _choice(f"{name} stays pressed", block, 7, ON_OFF)
+        fields[f"turbo.{name}"] = {"label": f"{name} turbo", "block": block, "at": [8],
+                                   "type": "turbo", "min": 2, "max": TURBO_MAX, "readonly": False}
+    fields["vibration.left"] = _number("Left motor", "vibrate_param", 0, readonly=True)
+    fields["vibration.right"] = _number("Right motor", "vibrate_param", 1, readonly=True)
     fields["light.mode"] = _choice("Effect", "light_param", 2, {
-        "off": 0, "always_on": 1, "breathing": 2, "phantom_color": 3, "streamer": 4, "radar": 5})
-    fields["light.brightness"] = _number("Brightness", "light_param", 0)
-    fields["light.speed"] = _number("Speed", "light_param", 1)
+        "off": 0, "always_on": 1, "breathing": 2, "phantom_color": 3, "streamer": 4, "radar": 5}, True)
+    fields["light.brightness"] = _number("Brightness", "light_param", 0, readonly=True)
+    fields["light.speed"] = _number("Speed", "light_param", 1, readonly=True)
     fields["light.panel"] = _color("Panel", "light_color/04", 1)
     fields["light.home"] = _color("Home button", "light_color/00", 1)
     for layout, block in (("abxy", "light_color/05"), ("bayx", "light_color/06")):
         for index, letter in enumerate(layout):
             fields[f"light.{layout}_{letter}"] = _color(
                 f"{letter.upper()} ({layout.upper()} layout)", block, 1 + 3 * index)
-    # Shown, never written.
     fields["dpad.type"] = _choice("D-pad directions", "dpad_param", 0,
                                   {"eight_way": 0, "four_way": 1}, True)
     fields["dpad.swap"] = _choice("D-pad and stick swap", "dpad_param", 1, {
@@ -163,6 +178,8 @@ def decode(blocks):
         data, at = bytes.fromhex(blocks[field["block"]]), field["at"][0]
         if field["type"] == "button":
             out[setting] = decode_target(data)
+        elif field["type"] == "turbo":
+            out[setting] = data[at + 1] if data[at] else 0
         elif field["type"] == "curve":
             out[setting] = [list(data[at + i:at + i + 2]) for i in (0, 2, 4)]
         elif field["type"] == "color":
@@ -181,9 +198,23 @@ def decode_target(data):
         return "none"
     if kind == 1 and count == 1 and codes[0] in BUTTON_NAMES:
         return BUTTON_NAMES[codes[0]]
-    if kind == 2 and count == 2 and codes[0] == 0:
-        return "kbd:" + KEYBOARD_NAMES.get(codes[1], f"0x{codes[1]:02x}")
+    if kind == 2 and count in (1, 2) and codes[0] < 0x80 and (codes[1] in KEYBOARD_NAMES or count == 1):
+        keys = [m for bit, m in enumerate(MODIFIERS) if codes[0] >> bit & 1]
+        if count == 2:
+            keys.append(KEYBOARD_NAMES[codes[1]])
+        if keys:
+            return "kbd:" + "+".join(keys)
+    if kind == 3 and count == 4:
+        for name, wanted in MOUSE.items():
+            if tuple(codes) == wanted:
+                return "mouse:" + name
     return "custom"
+
+
+def writable(setting):
+    if setting.startswith("raw:"):
+        return setting[4:].split("/")[0] in SET
+    return not FIELDS.get(setting, {}).get("readonly")
 
 
 def with_setting(blocks, setting, value):
@@ -206,17 +237,18 @@ def with_setting(blocks, setting, value):
     data, at, kind = bytearray.fromhex(blocks[field["block"]]), field["at"][0], field["type"]
     if kind == "button":
         data = encode_target(data, field["own"], value)
+    elif kind == "turbo":
+        if type(value) is not int or not (value == 0 or 2 <= value <= TURBO_MAX):
+            raise NovaError(f"{setting}: use 0 for off, or 2 to {TURBO_MAX}")
+        # Mode by speed and a count of 1 when off, as GameSir Connect writes them.
+        mode = 0 if not value else 3 if value >= 20 else 2 if value >= 12 else 1
+        data[at:at + 2] = bytes((mode, value or 1))
     elif kind == "curve":
         if not (isinstance(value, list) and len(value) == 3
                 and all(isinstance(p, list) and len(p) == 2 for p in value)
                 and all(type(n) is int and 0 <= n <= 100 for p in value for n in p)):
             raise NovaError(f"{setting}: expected three [x, y] points, each 0-100")
         data[at:at + 6] = bytes(n for p in value for n in p)
-    elif kind == "color":
-        if not (isinstance(value, list) and len(value) == 3 and all(type(n) is int for n in value)
-                and 0 <= value[0] <= 255 and all(0 <= n <= 100 for n in value[1:])):
-            raise NovaError(f"{setting}: expected [hue 0-255, saturation 0-100, brightness 0-100]")
-        data[at:at + 3] = bytes(value)
     else:
         if kind == "choice":
             if not isinstance(value, str) or value not in field["options"]:
@@ -237,14 +269,16 @@ def encode_target(data, own, value):
     elif isinstance(value, str) and value in BUTTONS:
         out[10:16] = bytes((1, 1, BUTTONS[value], 0, 0, 0))
     elif isinstance(value, str) and value.startswith("kbd:"):
-        name = value[4:]
-        try:
-            code = KEYBOARD[name] if name in KEYBOARD else int(name, 16)
-        except ValueError:
-            raise NovaError(f"unknown keyboard key: {name}") from None
-        if not 0 < code <= 0xFF:
-            raise NovaError(f"unknown keyboard key: {name}")
-        out[10:16] = bytes((2, 2, 0, code, 0, 0))
+        *modifiers, key = value[4:].split("+")
+        if key in MODIFIERS:
+            modifiers, key = [*modifiers, key], None
+        if len(set(modifiers)) != len(modifiers) or any(m not in MODIFIERS for m in modifiers) \
+                or (key is not None and key not in KEYBOARD):
+            raise NovaError(f"unknown keyboard key: {value[4:]}")
+        mask = sum(1 << MODIFIERS.index(m) for m in modifiers)
+        out[10:16] = bytes((2, 1, mask, 0, 0, 0) if key is None else (2, 2, mask, KEYBOARD[key], 0, 0))
+    elif isinstance(value, str) and value.startswith("mouse:") and value[6:] in MOUSE:
+        out[10:16] = bytes((3, 4, *MOUSE[value[6:]]))
     else:
         raise NovaError(f"unknown button target: {value}")
     # Same turbo-count byte GameSir Connect writes; 0 on an untouched button.
@@ -262,9 +296,10 @@ def _expressible(setting, value):
     kind = FIELDS[setting]["type"]
     if kind == "button":
         return value != "custom"
+    if kind == "turbo":
+        return value == 0 or 2 <= value <= TURBO_MAX
     return isinstance(value, str) if kind == "choice" else (
         value <= FIELDS[setting]["max"] if kind == "number" else
-        all(n <= 100 for n in value[1:]) if kind == "color" else
         all(n <= 100 for p in value for n in p))
 
 
@@ -275,9 +310,7 @@ def _equivalent(key, a, b):
 
 def _normal(key, value):
     data = bytearray.fromhex(value)
-    if key == "vibrate_param":   # trigger motors, which this controller doesn't have
-        data[2:] = bytes(len(data) - 2)
-    elif key.startswith("key_mapping"):
+    if key.startswith("key_mapping"):
         if data[8] == 0:         # turbo count while turbo is off
             data[9] = 0
         code = data[6]           # stick directions: "nothing" and "itself" are the same

@@ -1,6 +1,7 @@
 """What the app does: keep profiles, switch between them, follow games."""
 import json
 import logging
+import re
 import threading
 import time
 from pathlib import Path
@@ -11,8 +12,8 @@ from .windows import parse_shortcut
 FACTORY = ""          # the built-in profile's name in requests
 KEEP_BACKUPS = 50
 CONNECT_EXE = "\\gamesir connect.exe"
-LOOK = ("left_stick.trajectory", "right_stick.trajectory", "left_stick.deadzone",
-        "right_stick.deadzone", "light.panel", "light.mode")
+STYLE = {"icon": "gamepad-2", "color": "blue"}
+FACTORY_STYLE = {"icon": "rotate-ccw", "color": "gray"}
 
 
 class Session:
@@ -25,6 +26,8 @@ class Session:
         self.message, self.retry_at = "Looking for the controller…", 0
         self.last = None                     # last profile switched to
         self.running, self.game = [], None   # linked profiles whose game runs; the applied one
+        self.playing = None                  # path of the game that switched
+        self.reading = True                  # looking for or reading the controller
         self.before = None                   # controller state before the first game started
         self.notice = {"id": 0, "text": "", "bad": False}
         self.links = self._load_links()
@@ -54,13 +57,17 @@ class Session:
         return sorted((p.stem for p in (core.DATA / "profiles").glob("*.json")), key=str.casefold)
 
     @staticmethod
-    def _settings(name):
+    def _profile(name):
+        """A profile's settings, icon and color."""
         if name == FACTORY:
-            return {}
-        return core.load_json(core.profile_path(name), core.PROFILE_FORMAT)["settings"]
+            return {"settings": {}, **FACTORY_STYLE}
+        data = core.load_json(core.profile_path(name), core.PROFILE_FORMAT)
+        # Version 1.0 also stored vibration and lights, which are read-only now.
+        settings = {k: v for k, v in data["settings"].items() if core.writable(k)}
+        return {"settings": settings, **{k: data.get(k, v) for k, v in STYLE.items()}}
 
-    def _target(self, name):
-        return core.apply_settings(core.factory(), self._settings(name))
+    def _blocks(self, name):
+        return core.apply_settings(core.factory(), self._profile(name)["settings"])
 
     def _new_path(self, name, replacing=None):
         path = core.profile_path(name)
@@ -70,9 +77,17 @@ class Session:
         return path
 
     @staticmethod
-    def _write_profile(path, blocks):
+    def _write_profile(path, blocks, style):
         core.write_json(path, {"format": core.PROFILE_FORMAT,
-                               "settings": core.settings_diff(core.factory(), blocks)})
+                               "settings": core.settings_diff(core.factory(), blocks), **style})
+
+    @staticmethod
+    def _style(body, base):
+        style = {k: body.get(k, base[k]) for k in STYLE}
+        if not all(isinstance(style[k], str) and re.fullmatch(r"[a-z0-9-]{1,30}", style[k])
+                   for k in ("icon", "color")):
+            raise core.NovaError("Pick an icon and a color.")
+        return style
 
     # --- controller ----------------------------------------------------------
 
@@ -99,15 +114,15 @@ class Session:
         self.battery, self.blocks = self._with_controller(action)
         self.message = ""
 
-    def _write(self, make_target):
-        """Write make_target(live blocks). Backs up first, skips differences without effect."""
+    def _write(self, wanted):
+        """Write the blocks `wanted`. Backs up first, skips differences without effect."""
         if self.blocks is None:
             raise core.NovaError(self.message or "The controller isn't connected.")
 
         def action(controller):
             live = controller.snapshot()
             self.blocks = live
-            edits = core.settings_diff(live, make_target(live))
+            edits = core.settings_diff(live, wanted)
             target = core.apply_settings(live, edits)
             core.check_ranges(target)
             if edits:
@@ -132,25 +147,27 @@ class Session:
         profiles, matches, factory = [], [], core.factory()
         for name in [*self._names(), FACTORY]:
             try:
-                settings = self._settings(name)
-                target = core.apply_settings(factory, settings)
+                profile = self._profile(name)
+                blocks = core.apply_settings(factory, profile["settings"])
             except core.NovaError:
                 logging.exception("profile %s is unreadable", name)
                 continue
-            if self.blocks and not core.settings_diff(self.blocks, target):
+            if self.blocks and not core.settings_diff(self.blocks, blocks):
                 matches.append(name)
-            values = core.decode(target)
-            profiles.append({"name": name, "settings": settings,
-                             "look": {k: values[k] for k in LOOK},
+            profiles.append({"name": name, **profile,
                              **self.links.get(name, {"shortcut": "", "games": []})})
         # Identical profiles: the one switched to, else factory, so that editing a fresh copy
         # never touches the controller.
         candidates = [n for n in (self.last, FACTORY, *matches) if n in matches]
         active = candidates[0] if candidates else None
         self.view = {"connected": self.blocks is not None, "message": self.message,
-                     "battery": self.battery, "active": active, "profiles": profiles,
-                     "undo": self.undo_file is not None, "game": self.game,
-                     "notice": self.notice}
+                     "reading": self.reading, "battery": self.battery, "active": active,
+                     "profiles": profiles, "undo": self.undo_file is not None,
+                     "undo_id": self.undo_file and self.undo_file.name,
+                     "game": self.game, "playing": self.playing, "notice": self.notice}
+
+    def _show(self, **changes):
+        self.view = {**self.view, **changes}
 
     def _say(self, text, bad=False):
         if text != self.notice["text"] or not bad:
@@ -163,7 +180,8 @@ class Session:
         return {"fields": {k: {n: v for n, v in f.items() if n not in ("block", "at", "own")}
                            for k, f in core.FIELDS.items()},
                 "factory": core.decode(core.factory()),
-                "buttons": list(core.BUTTONS), "keys": list(core.KEYBOARD)}
+                "buttons": list(core.BUTTONS), "keys": list(core.KEYBOARD),
+                "modifiers": list(core.MODIFIERS)}
 
     # --- requests ------------------------------------------------------------
 
@@ -178,9 +196,8 @@ class Session:
     def switch(self, body):
         with self.lock:
             name = body["name"]
-            target = self._target(name)
             try:
-                self._write(lambda live: target)
+                self._write(self._blocks(name))
                 self.last = name
             finally:
                 self._publish()
@@ -192,7 +209,7 @@ class Session:
                 raise core.NovaError("There is nothing to undo.")
             before = core.load_blocks(self.undo_file)
             try:
-                self._write(lambda live: before)
+                self._write(before)
             finally:
                 self._publish()
             return self.view
@@ -200,14 +217,15 @@ class Session:
     def profile(self, body):
         with self.lock:
             name, factory = body["name"], core.factory()
-            target = self._target(name)
-            values = core.decode(target)
+            profile = self._profile(name)
+            values = core.decode(self._blocks(name))
             if self.blocks:   # these aren't part of a profile
                 live = core.decode(self.blocks)
                 values.update({k: live[k] for k, f in core.FIELDS.items() if f["readonly"]})
             raw = {k: {"value": v, "factory": factory[k[4:]]}
-                   for k, v in self._settings(name).items() if k.startswith("raw:")}
-            return {"name": name, "values": values, "raw": raw,
+                   for k, v in profile["settings"].items() if k.startswith("raw:")}
+            return {"name": name, "values": values, "raw": raw, "live": self.blocks is not None,
+                    **{k: profile[k] for k in STYLE},
                     **self.links.get(name, {"shortcut": "", "games": []})}
 
     def create(self, body):
@@ -217,10 +235,11 @@ class Session:
             if source is None:
                 if self.blocks is None:
                     raise core.NovaError("Connect the controller to save its settings.")
-                self._write_profile(path, self.blocks)
+                self._write_profile(path, self.blocks, self._style(body, STYLE))
                 self.last = name
             else:
-                self._write_profile(path, self._target(source))
+                style = STYLE if source == FACTORY else self._profile(source)
+                self._write_profile(path, self._blocks(source), self._style(body, style))
             self._publish()
             return self.view
 
@@ -228,8 +247,9 @@ class Session:
         with self.lock:
             old, name = body["name"], body["new_name"].strip()
             path = self._new_path(name, replacing=old)
-            target = core.apply_settings(self._target(old), body["edits"])
-            core.check_ranges(target)
+            blocks = core.apply_settings(self._blocks(old), body["edits"])
+            core.check_ranges(blocks)
+            style = self._style(body, self._profile(old))
             shortcut, games = body["shortcut"], [str(Path(g)) for g in body["games"]]
             if shortcut and not parse_shortcut(shortcut):
                 raise core.NovaError("Shortcuts need Ctrl or Alt plus a letter, number or F-key.")
@@ -247,7 +267,7 @@ class Session:
                 self.system.set_shortcuts(self._shortcuts(self.links))
                 raise core.NovaError(f"Another program already uses {shortcut}. Pick a different one.")
             was_active = self.view["active"] == old and self.blocks is not None
-            self._write_profile(path, target)
+            self._write_profile(path, blocks, style)
             if name != old and core.profile_path(old) != path:
                 if name.casefold() == old.casefold():   # same file on Windows
                     core.profile_path(old).rename(path)
@@ -260,7 +280,7 @@ class Session:
             self.running = [name if n == old else n for n in self.running]
             try:
                 if was_active and body["edits"]:
-                    self._write(lambda live: target)
+                    self._write(self._blocks(name))
                     self.last = name
             except core.NovaError as error:
                 raise core.NovaError(f"The profile is saved, but not on the controller. {error}") from error
@@ -278,8 +298,28 @@ class Session:
             self._publish()
             return self.view
 
+    def theme(self, body):
+        """Remember light or dark and match the window's title bar."""
+        theme = "dark" if body["dark"] else "light"
+        if body.get("save"):
+            core.write_json(core.DATA / "app.json", {"theme": theme})
+        self.system.title_bar(body["dark"])
+        return {}
+
+    @staticmethod
+    def saved_theme():
+        try:
+            theme = json.loads((core.DATA / "app.json").read_text(encoding="utf-8"))["theme"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return theme if theme in ("light", "dark") else None
+
     def windows(self, _=None):
         return self.system.open_windows()
+
+    def icons(self, body):
+        """{path: PNG as base64, or None} for game programs."""
+        return {p: self.system.icon(p) for p in body["paths"][:100]}
 
     # --- background ----------------------------------------------------------
 
@@ -299,9 +339,11 @@ class Session:
         try:
             self.switch({"name": name})
             self._say(f"Switched to {name}.")
+            self.system.sound(True)
         except core.NovaError as error:
-            self._say(str(error), True)
-        self.view = {**self.view, "notice": self.notice}
+            self._say(f"{name} wasn't switched on. {error}", True)
+            self.system.sound(False)
+        self._show(notice=self.notice)
 
     def _watch(self):
         while True:
@@ -313,10 +355,11 @@ class Session:
 
     def tick(self, programs):
         with self.lock:
-            before = (self.blocks, self.message, self.game, self.notice)
+            before = (self.blocks, self.message, self.game, self.notice, self.reading)
             self._check_connection(programs)
             self._follow_games(programs)
-            if before != (self.blocks, self.message, self.game, self.notice):
+            if before != (self.blocks, self.message, self.game, self.notice, self.reading) \
+                    or self.view["reading"]:
                 self._publish()
 
     def _check_connection(self, programs):
@@ -326,14 +369,16 @@ class Session:
                                      "at a time.")
             self.device.find()
         except core.NovaError as error:
-            self.blocks, self.message, self.retry_at = None, str(error), 0
+            self.blocks, self.message, self.retry_at, self.reading = None, str(error), 0, False
             return
         if self.blocks is None and time.monotonic() >= self.retry_at:
+            self._show(reading=True)
             try:
                 self._read()
             except core.NovaError as error:
                 text = str(error)
                 self.message, self.retry_at = text[:1].upper() + text[1:], time.monotonic() + 8
+            self.reading = False
 
     def _follow_games(self, programs):
         playing = [n for n, link in self.links.items()
@@ -345,19 +390,20 @@ class Session:
             return
         try:
             if wanted:
-                target, start = self._target(wanted), self.before or (self.blocks, self.view["active"])
-                self._write(lambda live: target)
+                start = self.before or (self.blocks, self.view["active"])
+                self._write(self._blocks(wanted))
                 self.before, self.last = start, wanted
+                self.playing = next(g for g in self.links[wanted]["games"] if g.lower() in programs)
                 self._say(f"Switched to {wanted} for your game.")
             elif self.before:
                 blocks, name = self.before
                 # Leave the controller alone if another profile was picked while playing.
-                if not core.settings_diff(self.blocks, self._target(self.game)):
-                    self._write(lambda live: blocks)
+                if self.view["active"] == self.game:
+                    self._write(blocks)
                     self.last = name
-                    label = {FACTORY: "factory settings", None: "your previous settings"}.get(name, name)
+                    label = {FACTORY: "the original settings", None: "your previous settings"}.get(name, name)
                     self._say(f"Game closed. Back to {label}.")
-                self.before = None
+                self.before = self.playing = None
             self.game = wanted
         except core.NovaError as error:
             self.retry_at = time.monotonic() + 8
